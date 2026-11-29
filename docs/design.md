@@ -664,7 +664,7 @@ Windows 与 macOS 共用 `pet/status/chat/herdr_app/config` 等逻辑，平台�
 | M3 | 窗口 + 渲染 + 动画 | 截图、肉眼确认 |
 | M4 | 拖拽、凝视、点击穿透、托盘 | 手工交互 |
 | M5 | 提醒、音效、配置持久化 | 触发真实状态 |
-| M6 | 手工回归、CLAUDE.md 与文档校准 | 全量检查 |
+| M6 | 手工回归、AGENTS.md 与文档校准 | 全量检查 |
 
 Windows 适配的 M0–M4 里程碑独立记录在 [`windows-port.md`](windows-port.md)。
 
