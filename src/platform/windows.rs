@@ -29,8 +29,8 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
 use windows::Win32::UI::Controls::{
-    TASKDIALOG_BUTTON, TASKDIALOGCONFIG, TASKDIALOGCONFIG_0, TD_INFORMATION_ICON, TDCBF_OK_BUTTON,
-    TDF_ALLOW_DIALOG_CANCELLATION, TaskDialogIndirect,
+    TASKDIALOG_BUTTON, TASKDIALOGCONFIG, TASKDIALOGCONFIG_0, TD_ERROR_ICON, TD_INFORMATION_ICON,
+    TDCBF_OK_BUTTON, TDF_ALLOW_DIALOG_CANCELLATION, TaskDialogIndirect,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass, ShellExecuteW};
@@ -595,6 +595,34 @@ pub fn show_about(window: Option<&Window>) {
         Ok(()) if pressed == OPEN_REPOSITORY => open_repository(REPOSITORY),
         Ok(()) => {}
         Err(error) => eprintln!("herdr-pet: cannot show the About dialog: {error}"),
+    }
+}
+
+/// Fatal startup error. Uses the same native task dialog as About with an
+/// error icon, owned by the pet window when it already exists. The dialog is
+/// modal, so it stays until the user dismisses it; release builds have no
+/// console, making it the only visible report.
+pub fn show_fatal_error(window: Option<&Window>, message: &str) {
+    let title: Vec<u16> = "herdr-pet".encode_utf16().chain(Some(0)).collect();
+    let instruction: Vec<u16> = "herdr-pet 启动失败".encode_utf16().chain(Some(0)).collect();
+    let content: Vec<u16> = message.encode_utf16().chain(Some(0)).collect();
+    let config = TASKDIALOGCONFIG {
+        cbSize: std::mem::size_of::<TASKDIALOGCONFIG>() as u32,
+        hwndParent: window.and_then(hwnd).unwrap_or_default(),
+        dwFlags: TDF_ALLOW_DIALOG_CANCELLATION,
+        dwCommonButtons: TDCBF_OK_BUTTON,
+        pszWindowTitle: PCWSTR(title.as_ptr()),
+        Anonymous1: TASKDIALOGCONFIG_0 {
+            pszMainIcon: TD_ERROR_ICON,
+        },
+        pszMainInstruction: PCWSTR(instruction.as_ptr()),
+        pszContent: PCWSTR(content.as_ptr()),
+        ..Default::default()
+    };
+    // SAFETY: every string outlives the call; the dialog runs modally on the
+    // main thread and the parent HWND, when present, belongs to a live window.
+    if let Err(error) = unsafe { TaskDialogIndirect(&config, None, None, None) } {
+        eprintln!("herdr-pet: {message}（无法显示错误对话框：{error}）");
     }
 }
 

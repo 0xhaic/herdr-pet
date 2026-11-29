@@ -67,8 +67,29 @@ fn main() -> Result<()> {
             Ok(())
         }
         Cli::ListPets => list_pets(&config),
-        Cli::Run { pet } => run(pet, config),
+        Cli::Run { pet } => {
+            let pets_dir = pet::pets_base(config.pets_dir.as_deref()).ok();
+            run(pet, config).inspect_err(|error| report_fatal(error, pets_dir.as_deref()))
+        }
     }
+}
+
+/// Release builds have no console (`LSUIElement` on macOS, `windows_subsystem`
+/// on Windows), so startup failures are reported through a native modal
+/// dialog. `main` still returns the error afterwards, keeping the non-zero
+/// exit code and the stderr report for terminal launches; CLI subcommands
+/// never reach this path.
+fn report_fatal(error: &anyhow::Error, pets_dir: Option<&Path>) {
+    let mut message = format!("启动失败，程序将退出。\n\n{error:#}");
+    message.push_str(
+        "\n\n宠物相关错误可尝试：\n\
+         · 运行 herdr-pet --list-pets 查看可用宠物\n\
+         · 用 --pet <名称|路径> 指定其他宠物",
+    );
+    if let Some(dir) = pets_dir {
+        message.push_str(&format!("\n· 默认宠物目录：{}", dir.display()));
+    }
+    platform::show_fatal_error(None, &message);
 }
 
 fn parse_cli(mut args: impl Iterator<Item = String>) -> Result<Cli> {
@@ -148,9 +169,15 @@ fn run(pet_spec: Option<String>, config: Config) -> Result<()> {
     }
     let event_loop = builder.build().context("creating the event loop")?;
     let mut app = App::new(pet, receiver, attention, config);
-    event_loop
+    let outcome = event_loop
         .run_app(&mut app)
-        .context("running the event loop")
+        .context("running the event loop");
+    // A failure inside `resumed` stops the loop; return it so `main` reports
+    // it there instead of opening a modal dialog inside a winit callback.
+    if let Some(error) = app.fatal.take() {
+        return Err(error);
+    }
+    outcome
 }
 
 fn open_pet(cli_pet: Option<&str>, config: &Config) -> Result<Pet> {
@@ -615,6 +642,9 @@ struct App {
     last_chat_text: Option<ChatText>,
     /// Frame, pet rect and scale the Windows hit region was last built from.
     hit_region_key: Option<HitRegionKey>,
+    /// First fatal error hit inside the event loop. `run` turns it into an
+    /// error after the loop exits so `main` can show the startup dialog.
+    fatal: Option<anyhow::Error>,
 }
 
 impl App {
@@ -670,6 +700,7 @@ impl App {
             overlay_key: None,
             last_chat_text: None,
             hit_region_key: None,
+            fatal: None,
         }
     }
 
@@ -1654,7 +1685,7 @@ impl ApplicationHandler for App {
         let window = match event_loop.create_window(attributes) {
             Ok(window) => Arc::new(window),
             Err(error) => {
-                eprintln!("herdr-pet: cannot create the window: {error}");
+                self.fatal = Some(anyhow::anyhow!("无法创建宠物窗口：{error}"));
                 event_loop.exit();
                 return;
             }
@@ -1682,7 +1713,7 @@ impl ApplicationHandler for App {
         match pollster::block_on(render::Renderer::new(window.clone(), &self.pet.atlas)) {
             Ok(renderer) => self.renderer = Some(renderer),
             Err(error) => {
-                eprintln!("herdr-pet: cannot initialize the renderer: {error:#}");
+                self.fatal = Some(anyhow::anyhow!("无法初始化渲染器：{error:#}"));
                 event_loop.exit();
                 return;
             }
