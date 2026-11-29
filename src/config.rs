@@ -134,8 +134,9 @@ fn migrate_legacy_config(target: &Path, legacy: &Path) -> bool {
     }
 }
 
-/// Missing or broken files fall back to defaults; the user's file is left
-/// untouched until the next explicit save.
+/// Missing files fall back to defaults. A file that fails to parse is moved
+/// to `<path>.bak` before defaults are returned, so the next automatic save
+/// cannot silently overwrite the user's original content.
 pub fn load() -> Config {
     match config_path() {
         Ok(path) => load_from(&path),
@@ -165,8 +166,28 @@ pub fn load_from(path: &Path) -> Config {
                 "herdr-pet: parsing {}: {error}; using defaults",
                 path.display()
             );
+            backup_corrupt(path);
             Config::default()
         }
+    }
+}
+
+/// Keep a config that failed to parse as `<path>.bak`. Only parse errors reach
+/// this point: a transient read error must not rename the user's file.
+fn backup_corrupt(path: &Path) {
+    let mut backup = path.as_os_str().to_owned();
+    backup.push(".bak");
+    let backup = PathBuf::from(backup);
+    match fs::rename(path, &backup) {
+        Ok(()) => eprintln!(
+            "herdr-pet: moved the unreadable config to {}",
+            backup.display()
+        ),
+        Err(error) => eprintln!(
+            "herdr-pet: cannot move {} to {}: {error}",
+            path.display(),
+            backup.display()
+        ),
     }
 }
 
@@ -280,15 +301,43 @@ mod tests {
         let temp = TempDir::new();
         let missing = temp.join("missing.json");
         assert_eq!(load_from(&missing), Config::default());
+        assert!(!temp.join("missing.json.bak").exists());
 
         let corrupt = temp.join("corrupt.json");
         fs::write(&corrupt, "{not json").unwrap();
         assert_eq!(load_from(&corrupt), Config::default());
+        let backup = temp.join("corrupt.json.bak");
+        assert!(!corrupt.exists(), "the corrupt file is moved aside");
         assert_eq!(
-            fs::read_to_string(&corrupt).unwrap(),
+            fs::read_to_string(&backup).unwrap(),
             "{not json",
-            "load must not overwrite the user's file"
+            "the backup keeps the original bytes"
         );
+
+        // The next save starts fresh without touching the backup.
+        Config::default().save_to(&corrupt).unwrap();
+        assert!(corrupt.exists());
+        assert_eq!(fs::read_to_string(&backup).unwrap(), "{not json");
+    }
+
+    #[test]
+    fn valid_config_is_not_backed_up() {
+        let temp = TempDir::new();
+        let path = temp.join("config.json");
+        fs::write(&path, r#"{"size": 150.0}"#).unwrap();
+        assert_eq!(load_from(&path).size, 150.0);
+        assert!(path.exists());
+        assert!(!temp.join("config.json.bak").exists());
+    }
+
+    #[test]
+    fn read_errors_are_not_treated_as_corruption() {
+        let temp = TempDir::new();
+        let path = temp.join("config.json");
+        fs::create_dir(&path).unwrap();
+        assert_eq!(load_from(&path), Config::default());
+        assert!(path.is_dir(), "an I/O error must not rename the path");
+        assert!(!temp.join("config.json.bak").exists());
     }
 
     #[cfg(target_os = "windows")]
