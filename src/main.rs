@@ -645,6 +645,10 @@ struct App {
     /// First fatal error hit inside the event loop. `run` turns it into an
     /// error after the loop exits so `main` can show the startup dialog.
     fatal: Option<anyhow::Error>,
+    /// Pet menu built on demand when the tray icon could not be created.
+    /// `muda::Menu` owns its items, so keeping the menu alive keeps the menu
+    /// usable; clicks are dispatched by `tray::poll` (see the ids below).
+    fallback_menu: Option<muda::Menu>,
 }
 
 impl App {
@@ -701,6 +705,7 @@ impl App {
             last_chat_text: None,
             hit_region_key: None,
             fatal: None,
+            fallback_menu: None,
         }
     }
 
@@ -812,6 +817,30 @@ impl App {
         };
         if let Some(tray) = &self.tray {
             tray.show_pet_menu(&window);
+            return;
+        }
+        self.show_fallback_menu(&window);
+    }
+
+    /// Build and show the pet menu when the tray icon could not be created.
+    /// The ids mirror the tray menu's so `tray::poll` maps the clicks to the
+    /// same `Action`s; only one of the two menus can exist at a time, so the
+    /// duplicate ids never race. The menu is built once and kept alive here.
+    fn show_fallback_menu(&mut self, window: &Window) {
+        if self.fallback_menu.is_none() {
+            let settings = muda::MenuItem::with_id("settings", "设置…", true, None);
+            let about = muda::MenuItem::with_id("about", "关于", true, None);
+            let quit = muda::MenuItem::with_id("quit", "退出", true, None);
+            let separator = muda::PredefinedMenuItem::separator();
+            let menu = muda::Menu::new();
+            if let Err(error) = menu.append_items(&[&settings, &separator, &about, &quit]) {
+                eprintln!("herdr-pet: cannot build the pet menu: {error}");
+                return;
+            }
+            self.fallback_menu = Some(menu);
+        }
+        if let Some(menu) = &self.fallback_menu {
+            platform::show_context_menu(window, menu);
         }
     }
 
@@ -1727,7 +1756,10 @@ impl ApplicationHandler for App {
                 tray.set_click_through(self.config.click_through);
                 self.tray = Some(tray);
             }
-            Err(error) => eprintln!("herdr-pet: tray unavailable: {error:#}"),
+            Err(error) => eprintln!(
+                "herdr-pet: tray icon unavailable ({error:#}); settings, about and quit \
+                 remain reachable from the pet's right-click menu"
+            ),
         }
         self.apply_tray_visibility();
         self.overlay =
