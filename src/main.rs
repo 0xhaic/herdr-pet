@@ -56,11 +56,16 @@ const FRONT_CHECK_INTERVAL: Duration = Duration::from_millis(250);
 enum Cli {
     Run { pet: Option<String> },
     ListPets,
+    Help,
 }
 
 fn main() -> Result<()> {
     let config = config::load();
     match parse_cli(std::env::args().skip(1))? {
+        Cli::Help => {
+            println!("{USAGE}");
+            Ok(())
+        }
         Cli::ListPets => list_pets(&config),
         Cli::Run { pet } => run(pet, config),
     }
@@ -69,6 +74,7 @@ fn main() -> Result<()> {
 fn parse_cli(mut args: impl Iterator<Item = String>) -> Result<Cli> {
     let mut pet = None;
     let mut list = false;
+    let mut help = false;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--pet" => {
@@ -78,8 +84,13 @@ fn parse_cli(mut args: impl Iterator<Item = String>) -> Result<Cli> {
                 pet = Some(args.next().context("--pet requires a name or path")?);
             }
             "--list-pets" => list = true,
+            "-h" | "--help" => help = true,
             other => bail!("unknown argument {other:?}\n{USAGE}"),
         }
+    }
+    // Help wins over every other mode, so `--help --list-pets` still exits 0.
+    if help {
+        return Ok(Cli::Help);
     }
     if list && pet.is_some() {
         bail!("--list-pets cannot be combined with --pet\n{USAGE}");
@@ -1844,6 +1855,19 @@ mod tests {
         assert_eq!(
             parse_cli(args(&["--list-pets"]).into_iter()).unwrap(),
             Cli::ListPets
+        );
+    }
+
+    #[test]
+    fn cli_accepts_help_anywhere() {
+        assert_eq!(
+            parse_cli(args(&["--help"]).into_iter()).unwrap(),
+            Cli::Help
+        );
+        assert_eq!(parse_cli(args(&["-h"]).into_iter()).unwrap(), Cli::Help);
+        assert_eq!(
+            parse_cli(args(&["--list-pets", "--help"]).into_iter()).unwrap(),
+            Cli::Help
         );
     }
 
