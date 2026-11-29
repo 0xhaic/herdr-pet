@@ -16,3 +16,6 @@
 
 # Local design reference (not distributed with the repository)
 /design/
+
+# Local promotional video project, including promo-video/.env API keys
+/promo-video/
