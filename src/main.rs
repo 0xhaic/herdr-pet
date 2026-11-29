@@ -75,10 +75,10 @@ fn main() -> Result<()> {
 }
 
 /// Release builds have no console (`LSUIElement` on macOS, `windows_subsystem`
-/// on Windows), so startup failures are reported through a native modal
-/// dialog. `main` still returns the error afterwards, keeping the non-zero
-/// exit code and the stderr report for terminal launches; CLI subcommands
-/// never reach this path.
+/// on Windows), so startup failures go through the platform's native dialog.
+/// Callers keep the error on stderr as well: `main` returns it afterwards
+/// (non-zero exit), while `fail_startup` stops the loop and exits non-zero.
+/// CLI subcommands never reach this path.
 fn report_fatal(error: &anyhow::Error, pets_dir: Option<&Path>) {
     let mut message = format!("启动失败，程序将退出。\n\n{error:#}");
     message.push_str(
@@ -169,15 +169,21 @@ fn run(pet_spec: Option<String>, config: Config) -> Result<()> {
     }
     let event_loop = builder.build().context("creating the event loop")?;
     let mut app = App::new(pet, receiver, attention, config);
-    let outcome = event_loop
-        .run_app(&mut app)
-        .context("running the event loop");
-    // A failure inside `resumed` stops the loop; return it so `main` reports
-    // it there instead of opening a modal dialog inside a winit callback.
-    if let Some(error) = app.fatal.take() {
-        return Err(error);
+    let outcome = event_loop.run_app(&mut app);
+    if app.fatal {
+        // `fail_startup` already showed the dialog while the loop and its
+        // macOS application delegate were alive.
+        std::process::exit(1);
     }
-    outcome
+    match outcome {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            // `run_app` consumed the event loop, so a modal alert here would
+            // outlive winit's macOS delegate and panic; keep this on stderr.
+            eprintln!("herdr-pet: running the event loop failed: {error}");
+            std::process::exit(1);
+        }
+    }
 }
 
 fn open_pet(cli_pet: Option<&str>, config: &Config) -> Result<Pet> {
@@ -642,9 +648,11 @@ struct App {
     last_chat_text: Option<ChatText>,
     /// Frame, pet rect and scale the Windows hit region was last built from.
     hit_region_key: Option<HitRegionKey>,
-    /// First fatal error hit inside the event loop. `run` turns it into an
-    /// error after the loop exits so `main` can show the startup dialog.
-    fatal: Option<anyhow::Error>,
+    /// A startup failure already reported through the platform dialog. The
+    /// loop is stopped right after, and `run` turns this into a non-zero exit
+    /// without opening a second dialog (macOS panics if an alert outlives
+    /// winit's application delegate).
+    fatal: bool,
     /// Pet menu built on demand when the tray icon could not be created.
     /// `muda::Menu` owns its items, so keeping the menu alive keeps the menu
     /// usable; clicks are dispatched by `tray::poll` (see the ids below).
@@ -704,9 +712,20 @@ impl App {
             overlay_key: None,
             last_chat_text: None,
             hit_region_key: None,
-            fatal: None,
+            fatal: false,
             fallback_menu: None,
         }
+    }
+
+    /// Report a startup failure through the native dialog while the event
+    /// loop is still alive, then stop it. The dialog cannot be deferred to
+    /// `main`: on macOS `run_app` consumes the event loop and its application
+    /// delegate, and a later alert makes winit's `sendEvent` panic.
+    fn fail_startup(&mut self, event_loop: &ActiveEventLoop, error: anyhow::Error) {
+        let pets_dir = pet::pets_base(self.config.pets_dir.as_deref()).ok();
+        report_fatal(&error, pets_dir.as_deref());
+        self.fatal = true;
+        event_loop.exit();
     }
 
     fn drain_messages(&mut self) {
@@ -1717,8 +1736,7 @@ impl ApplicationHandler for App {
         let window = match event_loop.create_window(attributes) {
             Ok(window) => Arc::new(window),
             Err(error) => {
-                self.fatal = Some(anyhow::anyhow!("无法创建宠物窗口：{error}"));
-                event_loop.exit();
+                self.fail_startup(event_loop, anyhow::anyhow!("无法创建宠物窗口：{error}"));
                 return;
             }
         };
@@ -1745,8 +1763,7 @@ impl ApplicationHandler for App {
         match pollster::block_on(render::Renderer::new(window.clone(), &self.pet.atlas)) {
             Ok(renderer) => self.renderer = Some(renderer),
             Err(error) => {
-                self.fatal = Some(anyhow::anyhow!("无法初始化渲染器：{error:#}"));
-                event_loop.exit();
+                self.fail_startup(event_loop, anyhow::anyhow!("无法初始化渲染器：{error:#}"));
                 return;
             }
         }
