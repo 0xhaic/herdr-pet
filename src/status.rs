@@ -209,15 +209,38 @@ fn status_app(status: &Option<StatusRecord>) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// The urgency group that decides whether a sub-agent may pass its parent.
-/// A parent in a higher group (blocked/error, unseen done) still comes first.
-fn focus_tier(agent: &TerminalAgent, unseen_done: &impl Fn(&str) -> bool) -> u8 {
+/// The urgency group shared by the chat focus order and sub-agent promotion.
+/// Blocked/error come first, then done that Herdr has not marked seen, then
+/// working, then everything else.
+///
+/// All working agents share one group on purpose. `prefer_sub_agents` may
+/// promote a child past its parent only within a group, and a dispatched
+/// sub-agent must win even when the parent changed status last (see
+/// `sub_agents_precede_their_parent_within_a_group`). Which working agent
+/// sorts first is decided by `focus_order_key`, not by a second grouping.
+fn urgency_group(agent: &TerminalAgent, unseen_done: &impl Fn(&str) -> bool) -> u8 {
     match agent.status {
         Some(AgentStatus::Blocked | AgentStatus::Error) => 0,
         Some(AgentStatus::Done) if unseen_done(&agent.address) => 1,
         Some(AgentStatus::Working) => 2,
         _ => 3,
     }
+}
+
+/// The sort key for the chat focus order: the shared `urgency_group` plus,
+/// inside the working group, whether this agent is one of the older working
+/// agents. The working agent whose status changed last is the best available
+/// proxy for "last interacted", so it sorts first; `last_working` is an
+/// ordering tie-break only, never a separate urgency group.
+fn focus_order_key(
+    agent: &TerminalAgent,
+    last_working: Option<&str>,
+    unseen_done: &impl Fn(&str) -> bool,
+) -> (u8, bool) {
+    let group = urgency_group(agent, unseen_done);
+    let older_working =
+        agent.status == Some(AgentStatus::Working) && last_working != Some(agent.address.as_str());
+    (group, older_working)
 }
 
 /// Move each sub-agent ahead of its parent when both are in the same urgency
@@ -239,8 +262,8 @@ fn prefer_sub_agents(agents: &mut Vec<&TerminalAgent>, unseen_done: &impl Fn(&st
                 continue;
             };
             if parent_index >= index
-                || focus_tier(agents[parent_index], unseen_done)
-                    != focus_tier(agents[index], unseen_done)
+                || urgency_group(agents[parent_index], unseen_done)
+                    != urgency_group(agents[index], unseen_done)
             {
                 continue;
             }
@@ -496,7 +519,7 @@ impl StatusTable {
     /// Live agents with a status, in chat focus order:
     /// 1. blocked / error (earliest status change first);
     /// 2. done that Herdr has not marked seen (earliest completion first);
-    /// 3. the working agent whose status changed last;
+    /// 3. working agents, the one whose status changed last first;
     /// 4. everything else (earliest first).
     ///
     /// The working agent's last status change is the best available proxy for
@@ -510,17 +533,12 @@ impl StatusTable {
             .filter(|agent| agent.live && agent.status == Some(AgentStatus::Working))
             .max_by_key(|agent| order_key(agent))
             .map(|agent| agent.address.as_str());
-        let mut ordered: Vec<(&TerminalAgent, u8, (u64, u64))> = self
+        let mut ordered: Vec<(&TerminalAgent, (u8, bool), (u64, u64))> = self
             .terminals
             .values()
             .filter(|agent| agent.live && agent.status.is_some())
             .map(|agent| {
-                let rank = match agent.status {
-                    Some(AgentStatus::Blocked | AgentStatus::Error) => 0,
-                    Some(AgentStatus::Done) if unseen_done(&agent.address) => 1,
-                    Some(AgentStatus::Working) if last_working == Some(agent.address.as_str()) => 2,
-                    _ => 3,
-                };
+                let rank = focus_order_key(agent, last_working, unseen_done);
                 (agent, rank, order_key(agent))
             })
             .collect();
@@ -933,6 +951,55 @@ mod tests {
             child_of(with_ms("t2", "working", 200), "t1"),
         ]);
         assert_eq!(focus(&table), Some("t1".to_owned()));
+    }
+
+    #[test]
+    fn focus_order_and_promotion_share_one_urgency_group() {
+        let with_ms = |address: &str, state: &str, status_ms: u64| {
+            let mut terminal = terminal(address, "live", Some(state));
+            terminal.status_ms = Some(status_ms);
+            terminal
+        };
+
+        // Seen done and idle sort after every working agent even when their
+        // status change is older than an older working agent's: ordering and
+        // promotion both read `urgency_group`, so working cannot fall back
+        // into the last group.
+        let mut table = StatusTable::new();
+        table.apply_snapshot(vec![
+            with_ms("t1", "working", 400),
+            with_ms("t2", "working", 100),
+            with_ms("t3", "done", 50),
+            with_ms("t4", "idle", 10),
+        ]);
+        let unseen = |_: &str| false;
+        let ordered = table.ordered_with(&unseen);
+        let addresses: Vec<&str> = ordered.iter().map(|agent| agent.address.as_str()).collect();
+        assert_eq!(addresses, ["t1", "t2", "t4", "t3"]);
+        let groups: Vec<u8> = ordered
+            .iter()
+            .map(|agent| urgency_group(agent, &unseen))
+            .collect();
+        assert!(
+            groups.windows(2).all(|pair| pair[0] <= pair[1]),
+            "focus order skipped an urgency group: {groups:?}"
+        );
+
+        // The same group lets a working child pass its working parent even
+        // when the parent is the most recently changed working agent.
+        table.apply_snapshot(vec![
+            with_ms("p", "working", 400),
+            Terminal {
+                parent: Some("p".to_owned()),
+                ..with_ms("c", "working", 300)
+            },
+        ]);
+        assert_eq!(
+            table
+                .focus_with(|_| false)
+                .map(|agent| agent.address.clone()),
+            Some("c".to_owned())
+        );
     }
 
     #[test]
