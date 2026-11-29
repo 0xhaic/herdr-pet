@@ -765,9 +765,9 @@ impl App {
     }
 
     /// Whether the menu-bar icon should stay hidden. The setting applies only
-    /// while click-through is off, because the pet's right-click menu needs
-    /// the mouse, and only while the pet is visible, because a hidden pet
-    /// would leave no way to reopen it.
+    /// while click-through is off, because the pet then ignores the mouse and
+    /// its right-click menu cannot be reached, and only while the pet is
+    /// visible, because a hidden pet would leave no way to reopen it.
     fn tray_hidden(&self) -> bool {
         let pet_visible = self
             .window
@@ -789,10 +789,13 @@ impl App {
         }
     }
 
-    /// Right press on the pet opens the menu that the hidden menu-bar icon
-    /// would otherwise provide.
+    /// Right press on the pet opens the menu that the menu-bar icon and the
+    /// hide-tray-icon setting would otherwise gate; the README promises this
+    /// entry point, so it does not depend on `tray_hidden`. Click-through
+    /// still makes the window ignore the mouse, leaving the menu unreachable
+    /// in that mode by design.
     fn right_press(&mut self) {
-        if !self.tray_hidden() || self.dragging.is_some() {
+        if self.dragging.is_some() {
             return;
         }
         let Some(pointer) = self.pointer() else {
