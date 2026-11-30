@@ -10,13 +10,13 @@ mod windows;
 pub use macos::{
     ChatOverlay, SettingsPanel, allow_window_above_menu_bar, float_on_all_spaces,
     herdr_app_frontmost, herdr_app_path, left_button_down, menu_bar_height, mouse_position,
-    send_notification, show_about, show_context_menu,
+    send_notification, show_about, show_context_menu, show_fatal_error,
 };
 #[cfg(target_os = "windows")]
 pub use windows::{
     ChatOverlay, SettingsPanel, allow_window_above_menu_bar, float_on_all_spaces,
     herdr_app_frontmost, herdr_app_path, left_button_down, menu_bar_height, mouse_position,
-    send_notification, show_about, show_context_menu,
+    send_notification, show_about, show_context_menu, show_fatal_error,
 };
 
 /// Toggle whether the window receives the mouse at the current pointer
@@ -278,6 +278,11 @@ pub fn send_notification(_message: &str) -> bool {
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub fn show_about(_window: Option<&winit::window::Window>) {}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+pub fn show_fatal_error(_window: Option<&winit::window::Window>, message: &str) {
+    eprintln!("herdr-pet: {message}");
+}
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub fn show_context_menu(_window: &winit::window::Window, _menu: &muda::Menu) {}

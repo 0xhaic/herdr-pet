@@ -159,6 +159,13 @@ pub fn show_about(_window: Option<&Window>) {
     about::show();
 }
 
+/// Show a fatal startup error before the process exits. The modal alert waits
+/// for the user, so it cannot be dismissed by a stray click; only stderr is
+/// used when AppKit is unavailable (no main thread marker).
+pub fn show_fatal_error(_window: Option<&Window>, message: &str) {
+    fatal::show(message);
+}
+
 /// Show `menu` as a context menu for the window's view. Must run on the main
 /// thread, which winit event callbacks guarantee; `None` places the menu at
 /// the pointer.
@@ -1249,6 +1256,32 @@ mod about {
         {
             NSWorkspace::sharedWorkspace().openURL(&url);
         }
+    }
+}
+
+mod fatal {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSAlert, NSAlertStyle, NSApplication, NSApplicationActivationPolicy};
+    use objc2_foundation::NSString;
+
+    /// Critical-style modal alert with a single button. Startup failures can
+    /// happen before the event loop exists, so this activates the shared
+    /// application and keeps the Accessory policy itself instead of relying
+    /// on the event-loop builder.
+    pub fn show(message: &str) {
+        let Some(mtm) = MainThreadMarker::new() else {
+            eprintln!("herdr-pet: {message}");
+            return;
+        };
+        let app = NSApplication::sharedApplication(mtm);
+        let _ = app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+        app.activate();
+        let alert = NSAlert::new(mtm);
+        alert.setAlertStyle(NSAlertStyle::Critical);
+        alert.setMessageText(&NSString::from_str("herdr-pet 启动失败"));
+        alert.setInformativeText(&NSString::from_str(message));
+        alert.addButtonWithTitle(&NSString::from_str("退出"));
+        alert.runModal();
     }
 }
 

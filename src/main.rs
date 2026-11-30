@@ -56,19 +56,46 @@ const FRONT_CHECK_INTERVAL: Duration = Duration::from_millis(250);
 enum Cli {
     Run { pet: Option<String> },
     ListPets,
+    Help,
 }
 
 fn main() -> Result<()> {
     let config = config::load();
     match parse_cli(std::env::args().skip(1))? {
+        Cli::Help => {
+            println!("{USAGE}");
+            Ok(())
+        }
         Cli::ListPets => list_pets(&config),
-        Cli::Run { pet } => run(pet, config),
+        Cli::Run { pet } => {
+            let pets_dir = pet::pets_base(config.pets_dir.as_deref()).ok();
+            run(pet, config).inspect_err(|error| report_fatal(error, pets_dir.as_deref()))
+        }
     }
+}
+
+/// Release builds have no console (`LSUIElement` on macOS, `windows_subsystem`
+/// on Windows), so startup failures go through the platform's native dialog.
+/// Callers keep the error on stderr as well: `main` returns it afterwards
+/// (non-zero exit), while `fail_startup` stops the loop and exits non-zero.
+/// CLI subcommands never reach this path.
+fn report_fatal(error: &anyhow::Error, pets_dir: Option<&Path>) {
+    let mut message = format!("启动失败，程序将退出。\n\n{error:#}");
+    message.push_str(
+        "\n\n宠物相关错误可尝试：\n\
+         · 运行 herdr-pet --list-pets 查看可用宠物\n\
+         · 用 --pet <名称|路径> 指定其他宠物",
+    );
+    if let Some(dir) = pets_dir {
+        message.push_str(&format!("\n· 默认宠物目录：{}", dir.display()));
+    }
+    platform::show_fatal_error(None, &message);
 }
 
 fn parse_cli(mut args: impl Iterator<Item = String>) -> Result<Cli> {
     let mut pet = None;
     let mut list = false;
+    let mut help = false;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--pet" => {
@@ -78,8 +105,13 @@ fn parse_cli(mut args: impl Iterator<Item = String>) -> Result<Cli> {
                 pet = Some(args.next().context("--pet requires a name or path")?);
             }
             "--list-pets" => list = true,
+            "-h" | "--help" => help = true,
             other => bail!("unknown argument {other:?}\n{USAGE}"),
         }
+    }
+    // Help wins over every other mode, so `--help --list-pets` still exits 0.
+    if help {
+        return Ok(Cli::Help);
     }
     if list && pet.is_some() {
         bail!("--list-pets cannot be combined with --pet\n{USAGE}");
@@ -137,9 +169,21 @@ fn run(pet_spec: Option<String>, config: Config) -> Result<()> {
     }
     let event_loop = builder.build().context("creating the event loop")?;
     let mut app = App::new(pet, receiver, attention, config);
-    event_loop
-        .run_app(&mut app)
-        .context("running the event loop")
+    let outcome = event_loop.run_app(&mut app);
+    if app.fatal {
+        // `fail_startup` already showed the dialog while the loop and its
+        // macOS application delegate were alive.
+        std::process::exit(1);
+    }
+    match outcome {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            // `run_app` consumed the event loop, so a modal alert here would
+            // outlive winit's macOS delegate and panic; keep this on stderr.
+            eprintln!("herdr-pet: running the event loop failed: {error}");
+            std::process::exit(1);
+        }
+    }
 }
 
 fn open_pet(cli_pet: Option<&str>, config: &Config) -> Result<Pet> {
@@ -604,6 +648,15 @@ struct App {
     last_chat_text: Option<ChatText>,
     /// Frame, pet rect and scale the Windows hit region was last built from.
     hit_region_key: Option<HitRegionKey>,
+    /// A startup failure already reported through the platform dialog. The
+    /// loop is stopped right after, and `run` turns this into a non-zero exit
+    /// without opening a second dialog (macOS panics if an alert outlives
+    /// winit's application delegate).
+    fatal: bool,
+    /// Pet menu built on demand when the tray icon could not be created.
+    /// `muda::Menu` owns its items, so keeping the menu alive keeps the menu
+    /// usable; clicks are dispatched by `tray::poll` (see the ids below).
+    fallback_menu: Option<muda::Menu>,
 }
 
 impl App {
@@ -659,7 +712,20 @@ impl App {
             overlay_key: None,
             last_chat_text: None,
             hit_region_key: None,
+            fatal: false,
+            fallback_menu: None,
         }
+    }
+
+    /// Report a startup failure through the native dialog while the event
+    /// loop is still alive, then stop it. The dialog cannot be deferred to
+    /// `main`: on macOS `run_app` consumes the event loop and its application
+    /// delegate, and a later alert makes winit's `sendEvent` panic.
+    fn fail_startup(&mut self, event_loop: &ActiveEventLoop, error: anyhow::Error) {
+        let pets_dir = pet::pets_base(self.config.pets_dir.as_deref()).ok();
+        report_fatal(&error, pets_dir.as_deref());
+        self.fatal = true;
+        event_loop.exit();
     }
 
     fn drain_messages(&mut self) {
@@ -723,9 +789,9 @@ impl App {
     }
 
     /// Whether the menu-bar icon should stay hidden. The setting applies only
-    /// while click-through is off, because the pet's right-click menu needs
-    /// the mouse, and only while the pet is visible, because a hidden pet
-    /// would leave no way to reopen it.
+    /// while click-through is off, because the pet then ignores the mouse and
+    /// its right-click menu cannot be reached, and only while the pet is
+    /// visible, because a hidden pet would leave no way to reopen it.
     fn tray_hidden(&self) -> bool {
         let pet_visible = self
             .window
@@ -747,10 +813,13 @@ impl App {
         }
     }
 
-    /// Right press on the pet opens the menu that the hidden menu-bar icon
-    /// would otherwise provide.
+    /// Right press on the pet opens the menu that the menu-bar icon and the
+    /// hide-tray-icon setting would otherwise gate; the README promises this
+    /// entry point, so it does not depend on `tray_hidden`. Click-through
+    /// still makes the window ignore the mouse, leaving the menu unreachable
+    /// in that mode by design.
     fn right_press(&mut self) {
-        if !self.tray_hidden() || self.dragging.is_some() {
+        if self.dragging.is_some() {
             return;
         }
         let Some(pointer) = self.pointer() else {
@@ -767,6 +836,30 @@ impl App {
         };
         if let Some(tray) = &self.tray {
             tray.show_pet_menu(&window);
+            return;
+        }
+        self.show_fallback_menu(&window);
+    }
+
+    /// Build and show the pet menu when the tray icon could not be created.
+    /// The ids mirror the tray menu's so `tray::poll` maps the clicks to the
+    /// same `Action`s; only one of the two menus can exist at a time, so the
+    /// duplicate ids never race. The menu is built once and kept alive here.
+    fn show_fallback_menu(&mut self, window: &Window) {
+        if self.fallback_menu.is_none() {
+            let settings = muda::MenuItem::with_id("settings", "设置…", true, None);
+            let about = muda::MenuItem::with_id("about", "关于", true, None);
+            let quit = muda::MenuItem::with_id("quit", "退出", true, None);
+            let separator = muda::PredefinedMenuItem::separator();
+            let menu = muda::Menu::new();
+            if let Err(error) = menu.append_items(&[&settings, &separator, &about, &quit]) {
+                eprintln!("herdr-pet: cannot build the pet menu: {error}");
+                return;
+            }
+            self.fallback_menu = Some(menu);
+        }
+        if let Some(menu) = &self.fallback_menu {
+            platform::show_context_menu(window, menu);
         }
     }
 
@@ -1643,8 +1736,7 @@ impl ApplicationHandler for App {
         let window = match event_loop.create_window(attributes) {
             Ok(window) => Arc::new(window),
             Err(error) => {
-                eprintln!("herdr-pet: cannot create the window: {error}");
-                event_loop.exit();
+                self.fail_startup(event_loop, anyhow::anyhow!("无法创建宠物窗口：{error}"));
                 return;
             }
         };
@@ -1671,8 +1763,7 @@ impl ApplicationHandler for App {
         match pollster::block_on(render::Renderer::new(window.clone(), &self.pet.atlas)) {
             Ok(renderer) => self.renderer = Some(renderer),
             Err(error) => {
-                eprintln!("herdr-pet: cannot initialize the renderer: {error:#}");
-                event_loop.exit();
+                self.fail_startup(event_loop, anyhow::anyhow!("无法初始化渲染器：{error:#}"));
                 return;
             }
         }
@@ -1682,7 +1773,10 @@ impl ApplicationHandler for App {
                 tray.set_click_through(self.config.click_through);
                 self.tray = Some(tray);
             }
-            Err(error) => eprintln!("herdr-pet: tray unavailable: {error:#}"),
+            Err(error) => eprintln!(
+                "herdr-pet: tray icon unavailable ({error:#}); settings, about and quit \
+                 remain reachable from the pet's right-click menu"
+            ),
         }
         self.apply_tray_visibility();
         self.overlay =
@@ -1844,6 +1938,19 @@ mod tests {
         assert_eq!(
             parse_cli(args(&["--list-pets"]).into_iter()).unwrap(),
             Cli::ListPets
+        );
+    }
+
+    #[test]
+    fn cli_accepts_help_anywhere() {
+        assert_eq!(
+            parse_cli(args(&["--help"]).into_iter()).unwrap(),
+            Cli::Help
+        );
+        assert_eq!(parse_cli(args(&["-h"]).into_iter()).unwrap(), Cli::Help);
+        assert_eq!(
+            parse_cli(args(&["--list-pets", "--help"]).into_iter()).unwrap(),
+            Cli::Help
         );
     }
 
