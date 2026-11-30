@@ -19,3 +19,9 @@
 
 # Local promotional video project, including promo-video/.env API keys
 /promo-video/
+
+# Local status matrix reference (not distributed with the repository)
+/docs/status-matrix.md
+
+# Local picture assets (not distributed with the repository)
+/pic/
