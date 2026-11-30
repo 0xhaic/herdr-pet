@@ -41,6 +41,8 @@
 > 验收记录见 [`windows-port.md`](windows-port.md)。
 
 Rust 桌面宠物：复刻 Codex 桌面版的宠物表现，宠物状态来自 herdr-core。
+本文以 macOS 实现与验收为主；Windows 的平台差异、里程碑与验收清单见
+[`windows-port.md`](windows-port.md)。
 
 ## 1. 目标与范围
 
@@ -376,11 +378,15 @@ Socket 发现顺序：
 - 通知：在 `.app` 内运行时通过 `platform/macos.rs` 的 `NSUserNotificationCenter`
   发送，通知身份就是应用本身，横幅显示 `AppIcon` 与 `herdr-pet` 名称，与
   应用图标统一；首次发送时系统会请求通知权限（一次性）。
-- 无 bundle 身份时（`cargo run` 直接运行裸二进制、或非 macOS）回落到
+- macOS 无 bundle 身份时（`cargo run` 直接运行裸二进制）回落到
   `osascript -e 'display notification "..." with title "herdr-pet"'`；
-  该路径的图标由系统按 Script Editor 显示。
-- osascript 回落路径中所有外部文本做 AppleScript 字符串转义（反斜杠、双引号、
-  换行），绝不拼接 shell 命令；参数用数组传递。
+  该路径的图标由系统按 Script Editor 显示。osascript 路径中所有外部文本做
+  AppleScript 字符串转义（反斜杠、双引号、换行），绝不拼接 shell 命令；
+  参数用数组传递。
+- Windows 走 `platform/windows.rs` 的原生 Toast（`ToastNotificationManager`，
+  按 AppUserModelID 发送，无需 shell），失败时只在 stderr 记录，不回落 osascript；
+  提示音由 `platform::play_notification_sound` 播放。平台差异与验收见
+  [`windows-port.md`](windows-port.md)。
 - `config.notifications = false` 时不发送系统通知，也不播放提醒音效。
 - `config.notification_sound = false` 时只关闭提醒音效，系统通知照常发送。
 
@@ -391,8 +397,14 @@ Socket 发现顺序：
   macOS 上按模板图（`with_icon_templated`）渲染，只取 alpha，由系统按菜单栏明暗反色。
   图形与应用图标共用同一圆角方形底板与猫头几何：底板实心，猫头与双耳为镂空负空间，
   眼睛由底板透出；切换宠物不更新托盘图标。
-- 菜单只保留全局入口：显示/隐藏、设置、关于、退出。宠物切换、尺寸、提醒、凝视、
+- 菜单只保留全局入口：显示/隐藏、设置、关于、退出；Windows 且托盘图标可用时，
+  托盘菜单与宠物右键菜单另提供「点击穿透」开关。宠物切换、尺寸、提醒、凝视、
   点击穿透等设置项统一放进设置面板；后续新增设置项同样写入面板。
+- 宠物本体右键菜单提供设置、关于、退出（Windows 且托盘图标可用时另含「点击穿透」
+  开关），不提供「显示/隐藏」；托盘创建失败时回退菜单只含设置、关于、退出。
+  菜单栏图标隐藏时，它是设置/关于/退出的主要入口。设置面板中的「隐藏托盘图标」
+  仅在「点击穿透」关闭且宠物窗口可见时生效：穿透状态下宠物不接受鼠标，图标是
+  唯一入口；宠物隐藏后也没有右键目标，因此图标自动保留。
 - 「设置…」打开原生 AppKit 设置面板（普通 `NSWindow`，关闭后保留实例以便复开）。
   控件为 `NSPopUpButton`、`NSSlider`、复选框与目录按钮；除目录按钮外不注册
   target/action，主线程每帧读取控件状态并与上次快照 diff，生成 `PanelAction` 交给
@@ -411,8 +423,8 @@ Socket 发现顺序：
   `abortModal()`，随后移除监听。其他应用的点击只有全局监听可见，本应用的点击
   （宠物窗口、菜单栏）只有本地监听可见，因此两者都需要。
 - 菜单事件在每帧 tick 中非阻塞 `try_recv`。
-- 若 tray-icon 与 winit 集成失败：降级为"无托盘 + 键盘快捷键退出"，
-  并在 `docs/design.md` 记录；不引入第二套 GUI 框架。
+- 若 tray-icon 与 winit 集成失败：降级为无托盘，宠物右键菜单回退为设置、关于、
+  退出，启动日志提示托盘不可用；不引入第二套 GUI 框架。
 
 ### 3.8 `config.rs` — 配置
 
@@ -664,7 +676,7 @@ Windows 与 macOS 共用 `pet/status/chat/herdr_app/config` 等逻辑，平台�
 | M3 | 窗口 + 渲染 + 动画 | 截图、肉眼确认 |
 | M4 | 拖拽、凝视、点击穿透、托盘 | 手工交互 |
 | M5 | 提醒、音效、配置持久化 | 触发真实状态 |
-| M6 | 手工回归、CLAUDE.md 与文档校准 | 全量检查 |
+| M6 | 手工回归、AGENTS.md 与文档校准 | 全量检查 |
 
 Windows 适配的 M0–M4 里程碑独立记录在 [`windows-port.md`](windows-port.md)。
 
