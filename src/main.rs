@@ -1966,10 +1966,7 @@ mod tests {
 
     #[test]
     fn cli_accepts_help_anywhere() {
-        assert_eq!(
-            parse_cli(args(&["--help"]).into_iter()).unwrap(),
-            Cli::Help
-        );
+        assert_eq!(parse_cli(args(&["--help"]).into_iter()).unwrap(), Cli::Help);
         assert_eq!(parse_cli(args(&["-h"]).into_iter()).unwrap(), Cli::Help);
         assert_eq!(
             parse_cli(args(&["--list-pets", "--help"]).into_iter()).unwrap(),

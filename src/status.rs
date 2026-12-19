@@ -533,7 +533,7 @@ impl StatusTable {
             .filter(|agent| agent.live && agent.status == Some(AgentStatus::Working))
             .max_by_key(|agent| order_key(agent))
             .map(|agent| agent.address.as_str());
-        let mut ordered: Vec<(&TerminalAgent, (u8, bool), (u64, u64))> = self
+        let mut ordered: Vec<_> = self
             .terminals
             .values()
             .filter(|agent| agent.live && agent.status.is_some())
