@@ -2,8 +2,8 @@
 //!
 //! The menus only expose global entry points (show/hide, settings, about,
 //! quit); individual settings belong in the settings panel. When the tray
-//! icon is hidden, the pet's right-click menu takes over the entries that
-//! remain reachable without a hidden pet.
+//! icon is hidden, the pet's right-click menu remains reachable; on macOS it
+//! also offers a hide action that restores the tray icon when hidden.
 
 use anyhow::{Context, Result};
 use muda::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
@@ -18,6 +18,8 @@ const ICON_BYTES: &[u8] = include_bytes!("../assets/tray-icon.png");
 #[cfg(not(target_os = "macos"))]
 const ICON_BYTES: &[u8] = include_bytes!("../assets/app-icon.png");
 const ID_SHOW: &str = "show";
+#[cfg(target_os = "macos")]
+const ID_HIDE: &str = "hide";
 const ID_SETTINGS: &str = "settings";
 const ID_ABOUT: &str = "about";
 const ID_QUIT: &str = "quit";
@@ -27,6 +29,8 @@ const ID_CLICK_THROUGH: &str = "click-through";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     ToggleVisible,
+    #[cfg(target_os = "macos")]
+    Hide,
     Settings,
     About,
     Quit,
@@ -69,13 +73,19 @@ impl Tray {
         menu.append_items(&[&separator, &about, &quit])
             .context("building the tray menu")?;
 
-        // The pet menu leaves out show/hide: hiding the pet would strand the
-        // user with neither the menu-bar icon nor a window to right-click.
+        // On macOS the pet menu includes a hide entry: hiding the pet forces
+        // the menu-bar icon visible so the user can always bring the pet back.
+        #[cfg(target_os = "macos")]
+        let pet_hide = MenuItem::with_id(ID_HIDE, "隐藏", true, None);
         let pet_settings = MenuItem::with_id(ID_SETTINGS, "设置…", true, None);
         let pet_about = MenuItem::with_id(ID_ABOUT, "关于", true, None);
         let pet_quit = MenuItem::with_id(ID_QUIT, "退出", true, None);
         let pet_separator = PredefinedMenuItem::separator();
         let pet_menu = Menu::new();
+        #[cfg(target_os = "macos")]
+        pet_menu
+            .append(&pet_hide)
+            .context("building the pet menu")?;
         pet_menu
             .append(&pet_settings)
             .context("building the pet menu")?;
@@ -144,6 +154,8 @@ pub fn poll() -> Vec<Action> {
 fn action_for(id: &str) -> Option<Action> {
     match id {
         ID_SHOW => Some(Action::ToggleVisible),
+        #[cfg(target_os = "macos")]
+        ID_HIDE => Some(Action::Hide),
         ID_SETTINGS => Some(Action::Settings),
         ID_ABOUT => Some(Action::About),
         ID_QUIT => Some(Action::Quit),
@@ -171,6 +183,8 @@ mod tests {
     #[test]
     fn maps_menu_ids_to_actions() {
         assert_eq!(action_for("show"), Some(Action::ToggleVisible));
+        #[cfg(target_os = "macos")]
+        assert_eq!(action_for("hide"), Some(Action::Hide));
         assert_eq!(action_for("settings"), Some(Action::Settings));
         assert_eq!(action_for("about"), Some(Action::About));
         assert_eq!(action_for("quit"), Some(Action::Quit));

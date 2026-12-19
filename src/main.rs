@@ -1438,23 +1438,46 @@ impl App {
         }
     }
 
+    fn set_pet_visible(&mut self, show: bool) {
+        if let Some(window) = &self.window {
+            window.set_visible(show);
+            if show {
+                self.force_redraw = true;
+            } else {
+                self.cursor_hittest = None;
+                self.set_cursor_hittest(!self.config.click_through);
+            }
+            self.next_tick = Instant::now();
+        }
+        self.apply_tray_visibility();
+    }
+
+    #[cfg(target_os = "macos")]
+    fn hide_pet(&mut self) {
+        let Some(tray) = &self.tray else {
+            return;
+        };
+        // Ensure the menu-bar icon is visible before hiding the pet so the
+        // user is never left without a way to bring the pet back.
+        if let Err(error) = tray.set_visible(true) {
+            eprintln!("herdr-pet: cannot show the tray icon before hiding pet: {error:#}");
+            return;
+        }
+        self.set_pet_visible(false);
+    }
+
     fn handle_tray(&mut self, event_loop: &ActiveEventLoop) {
         for action in tray::poll() {
             match action {
                 Action::ToggleVisible => {
-                    if let Some(window) = &self.window {
-                        let visible = window.is_visible().unwrap_or(true);
-                        window.set_visible(!visible);
-                        if visible {
-                            self.cursor_hittest = None;
-                            self.set_cursor_hittest(!self.config.click_through);
-                        } else {
-                            self.force_redraw = true;
-                        }
-                        self.next_tick = Instant::now();
-                    }
-                    self.apply_tray_visibility();
+                    let show = !self
+                        .window
+                        .as_ref()
+                        .is_none_or(|window| window.is_visible().unwrap_or(true));
+                    self.set_pet_visible(show);
                 }
+                #[cfg(target_os = "macos")]
+                Action::Hide => self.hide_pet(),
                 Action::Settings => self.open_panel(),
                 Action::About => platform::show_about(self.window.as_deref()),
                 // Windows has no settings panel yet, so the menus own this
